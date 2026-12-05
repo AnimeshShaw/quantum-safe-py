@@ -34,6 +34,8 @@ All notable changes to quantum-safe are documented here.
 - Documentation: removed the per-page contents blocks that duplicated the sidebar and showed a theme error on Read the
   Docs; the Sphinx changelog lists 1.0.0 first; the project URLs in the package metadata point at quantum-safe-py.
 
+- The wheel build runs on `macos-15`; the `macos-14` runner image was retired.
+
 ### Documentation
 
 - TLS guide rewritten for RFC 10024 and OpenSSL 3.5; benchmark guide updated with like-for-like overhead and
