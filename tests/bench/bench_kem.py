@@ -25,6 +25,7 @@ in the first ~100 iterations. We discard them.
 
 from __future__ import annotations
 
+import concurrent.futures
 import gc
 import os
 import statistics
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 sys.path.insert(0, os.path.dirname(__file__))
 import _oqs_path  # noqa: F401 — registers oqs.dll dir on Windows
+from bench_stats import trim_tails
 
 
 @dataclass
@@ -97,7 +99,7 @@ class BenchResult:
     def __str__(self) -> str:
         flag = ""
         if self.cov_pct > 5:
-            flag = " [HIGH VARIANCE — timing side-channel risk?]"
+            flag = " [HIGH VARIANCE]"
         elif self.cov_pct > 2:
             flag = " [moderate variance]"
         return (
@@ -122,6 +124,55 @@ def set_default_iterations(n: int) -> None:
     if n < 10:
         raise ValueError("iterations must be at least 10")
     _DEFAULT_ITERATIONS = n
+
+
+def run_burst(num_users: int, worker: Callable[[], None]) -> None:
+    """Submit ``num_users`` tasks to a thread pool and re-raise the first failure.
+
+    Waiting without reading the results would count a failed handshake as a completed one
+    and report a throughput for work that was not done.
+    """
+    with concurrent.futures.ThreadPoolExecutor(max_workers=num_users) as executor:
+        futures = [executor.submit(worker) for _ in range(num_users)]
+        for future in concurrent.futures.as_completed(futures):
+            future.result()
+
+
+def mock_pqc_operations() -> list[tuple[str, Callable[[], object]]]:
+    """Stand-ins for the three ML-KEM operations, used when liboqs is not installed.
+
+    They call the stub backend itself. Timing a HybridKEM built on the stub would add the
+    X25519 operations and the combiner to rows that are labelled as ML-KEM alone.
+    """
+    from quantum_safe.backends.base import AbstractKEMBackend
+
+    class _MockBackend(AbstractKEMBackend):
+        name = "mock"
+
+        def keygen(self, a):
+            return b"\xaa" * 1184, b"\xbb" * 2400
+
+        def encapsulate(self, a, p):
+            return b"\xcc" * 1088, b"\xdd" * 32
+
+        def decapsulate(self, a, s, c):
+            return b"\xdd" * 32
+
+        def is_available(self):
+            return True
+
+        def supported_algorithms(self):
+            return []
+
+    backend = _MockBackend()
+    algorithm = "ML-KEM-768"
+    public, secret = backend.keygen(algorithm)
+    ciphertext, _ = backend.encapsulate(algorithm, public)
+    return [
+        ("keygen", lambda: backend.keygen(algorithm)),
+        ("encapsulate", lambda: backend.encapsulate(algorithm, public)),
+        ("decapsulate", lambda: backend.decapsulate(algorithm, secret, ciphertext)),
+    ]
 
 
 def _bench(
@@ -149,10 +200,8 @@ def _bench(
     finally:
         gc.enable()
 
-    # Remove top and bottom 1% outliers (not 5% — see module docstring)
-    samples.sort()
-    clip = max(1, int(len(samples) * 0.01))
-    samples = samples[clip : len(samples) - clip]
+    # Remove at most 1% from each tail (not 5% -- see module docstring)
+    samples = trim_tails(samples)
 
     return BenchResult(name=name, iterations=iterations, warmup=warmup, samples_us=samples)
 
@@ -405,8 +454,6 @@ def bench_hybrid_kem_real() -> list[BenchResult]:
 
 def bench_concurrent_load() -> list[BenchResult]:
     """Simulate heavy concurrent network load (100 and 500 simultaneous users)."""
-    import concurrent.futures
-
     from quantum_safe.kem.hybrid import HybridKEM
 
     # This will automatically use liboqs if you pass --with-pqc, or mock if not
@@ -420,9 +467,7 @@ def bench_concurrent_load() -> list[BenchResult]:
 
     def simulate_users(num_users):
         # Fire off `num_users` threads at the exact same time
-        with concurrent.futures.ThreadPoolExecutor(max_workers=num_users) as executor:
-            futures = [executor.submit(handle_single_user) for _ in range(num_users)]
-            concurrent.futures.wait(futures)
+        run_burst(num_users, handle_single_user)
 
     results = []
 
@@ -469,12 +514,10 @@ def bench_concurrent_load_extended() -> list[BenchResult]:
     liboqs C calls, so concurrency is genuine — not artificially throttled by
     Python.
 
-    Note: iterations are intentionally low (10 for 1000-user, 3 for 5000-user)
+    Note: iterations are intentionally low (10 for 1000-user, 5 for 5000-user)
     because each iteration is a full 1000/5000-user burst.  The warmup phase
     prevents the first burst from being penalised by OS thread pool warm-up.
     """
-    import concurrent.futures
-
     from quantum_safe.kem.hybrid import HybridKEM
 
     kem = HybridKEM()
@@ -485,9 +528,7 @@ def bench_concurrent_load_extended() -> list[BenchResult]:
         kem.decapsulate(kp.secret, ct)
 
     def simulate_users(num_users: int) -> None:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=num_users) as executor:
-            futures = [executor.submit(handle_single_user) for _ in range(num_users)]
-            concurrent.futures.wait(futures)
+        run_burst(num_users, handle_single_user)
 
     results = []
 
@@ -504,7 +545,7 @@ def bench_concurrent_load_extended() -> list[BenchResult]:
         _bench(
             "Concurrent Handshakes (5000 users)",
             lambda: simulate_users(5000),
-            iterations=5,  # 5 iterations → 3 samples after 1% clip — enough for CoV
+            iterations=5,
             warmup=1,
         )
     )
@@ -535,7 +576,6 @@ def bench_hybrid_decomposition() -> list[BenchResult]:
     """
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-    from quantum_safe.backends.base import AbstractKEMBackend
     from quantum_safe.kem.hybrid import HybridKEM
 
     results: list[BenchResult] = []
@@ -582,47 +622,8 @@ def bench_hybrid_decomposition() -> list[BenchResult]:
                 _bench("Decomp ② ML-KEM-768 decapsulate", lambda: decap_kem.decap_secret(decap_ct))
             )
     except Exception:
-        # Mock PQC to measure the combiner cost in isolation
-        class _MockBackend(AbstractKEMBackend):
-            name = "mock"
-
-            def keygen(self, a):
-                return b"\xaa" * 1184, b"\xbb" * 2400
-
-            def encapsulate(self, a, p):
-                return b"\xcc" * 1088, b"\xdd" * 32
-
-            def decapsulate(self, a, s, c):
-                return b"\xdd" * 32
-
-            def is_available(self):
-                return True
-
-            def supported_algorithms(self):
-                return []
-
-        kem_mock = HybridKEM.__new__(HybridKEM)
-        kem_mock._classical = "X25519"
-        kem_mock._pqc = "ML-KEM-768"
-        kem_mock._algorithm = "X25519+ML-KEM-768"
-        kem_mock._backend = _MockBackend()
-        kp_mock = kem_mock.generate_keypair()
-        ct_mock, _ = kem_mock.encapsulate(kp_mock.public)
-        results.append(
-            _bench("Decomp ② ML-KEM-768 keygen (mock)", lambda: kem_mock.generate_keypair())
-        )
-        results.append(
-            _bench(
-                "Decomp ② ML-KEM-768 encapsulate (mock)",
-                lambda: kem_mock.encapsulate(kp_mock.public),
-            )
-        )
-        results.append(
-            _bench(
-                "Decomp ② ML-KEM-768 decapsulate (mock)",
-                lambda: kem_mock.decapsulate(kp_mock.secret, ct_mock),
-            )
-        )
+        for label, operation in mock_pqc_operations():
+            results.append(_bench(f"Decomp ② ML-KEM-768 {label} (mock)", operation))
 
     # ③ Full hybrid: X25519 + ML-KEM-768 + HKDF combiner + serialisation
     kem_full = HybridKEM()

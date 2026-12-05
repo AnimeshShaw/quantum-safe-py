@@ -1,12 +1,32 @@
 Changelog
 =========
 
-Unreleased
-----------
+1.0.1
+-----
 
-The README has a Performance section that links the benchmarks guide and the data attached to the
-1.0.0 release, and the documentation guides no longer repeat the theme's "On this page" list. The
-full list is in ``CHANGELOG.md``.
+*Released 2026-12-05.* A security fix; the full list is in ``CHANGELOG.md``.
+
+Security
+~~~~~~~~
+
+``configure_hybrid_context()`` turned hybrid TLS off. On a standard-library ``ssl.SSLContext``
+(before Python 3.15) releases up to 1.0.0 limited the context to the P-256 curve, removing X25519
+and the ``X25519MLKEM768`` hybrid group that OpenSSL 3.5 offers by default. If you call this
+function, upgrade.
+
+Fixed
+~~~~~
+
+- The helper selects group names the library accepts, and ``require_hybrid=True`` offers hybrid
+  groups only.
+- The benchmark scripts fail on a failed worker, trim at most 1% per tail, time the stub rows alone
+  and subtract the ephemeral key generation from the encapsulation remainder.
+
+Documentation
+~~~~~~~~~~~~~
+
+A rewritten TLS guide, like-for-like overhead and concurrency figures in the benchmark guide, a
+Performance section in the README, and no duplicate contents blocks in the guides.
 
 1.0.0
 -----

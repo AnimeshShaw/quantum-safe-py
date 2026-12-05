@@ -11,7 +11,7 @@ Standards basis
 ---------------
 The approach follows two IETF drafts:
 
-  draft-ounsworth-pq-composite-sigs:
+  RFC 10073 (formerly draft-ounsworth-pq-composite-sigs):
     Defines "composite" key and signature formats where a single public key
     is actually two sub-keys, and a single signature is two sub-signatures.
     A verifier that understands composite must validate both; a legacy verifier
@@ -21,12 +21,13 @@ The approach follows two IETF drafts:
     Alternative approach using the SubjectAltPublicKeyInfo extension to carry
     the PQC public key alongside the classical one.
 
-We implement a simplified version: the certificate is signed with a classical
-key (ECDSA P-256 or Ed25519) using standard X.509 and carries the PQC public
-key in a non-critical extension (OID 1.3.6.1.4.1.99999.2). The PQC co-signature
-over the certificate is a separate CBOR bundle that the builder returns next to
-the certificate. This is backward compatible: classical verifiers ignore the
-unknown extension; ``verify_cosig`` checks the bundle against the certificate.
+This builder implements neither format. It uses a simpler one: the certificate
+is signed with a classical key (ECDSA P-256 or Ed25519) using standard X.509
+and carries the PQC public key in a non-critical extension (OID
+1.3.6.1.4.1.99999.2). The PQC co-signature over the certificate is a separate
+CBOR bundle that the builder returns next to the certificate. This is backward
+compatible: classical verifiers ignore the unknown extension; ``verify_cosig``
+checks the bundle against the certificate.
 
 Note on the OID 1.3.6.1.4.1.99999.2: this is a placeholder. A real
 deployment would need a registered OID from IANA or a private enterprise

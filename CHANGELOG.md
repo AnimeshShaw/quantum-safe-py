@@ -4,15 +4,46 @@ All notable changes to quantum-safe are documented here.
 
 ## [Unreleased]
 
-### Added
+## [1.0.1] - 2026-12-05
 
-- README: a Performance section with the liboqs 0.16.0 figures and links to the benchmarks guide and to the data attached to the 1.0.0 release.
-- `context7.json`: a plain one-line description for the Context7 listing.
+### Security
+
+- **`configure_hybrid_context()` turned hybrid TLS off.** On a context without a `set_groups` method, which is every
+  standard-library `ssl.SSLContext` before Python 3.15, releases up to 1.0.0 called `set_ecdh_curve("prime256v1")`.
+  That limited the context to P-256 alone: it removed X25519 and, with OpenSSL 3.5 or later, the `X25519MLKEM768`
+  hybrid group that is otherwise offered first. **If you call this function, upgrade.** Connections made through a
+  context configured this way used P-256 key exchange with no post-quantum protection. The function now leaves the
+  groups unchanged and warns when it cannot select a hybrid group.
 
 ### Fixed
 
-- A test of `qs-migrate upgrade-key --force` failed about once in a hundred runs because a random key can contain the three letters it searched for; it now searches for the full marker text.
-- Documentation: removed the per-page contents blocks that duplicated the sidebar and showed a theme error on Read the Docs; the Sphinx changelog lists 1.0.0 first; the project URLs in the package metadata point to quantum-safe-py.
+- On a context that has `set_groups` (Python 3.15 and some bindings), `configure_hybrid_context()` passed a list where
+  CPython takes a string and listed a provider-only group name that OpenSSL rejects. It now selects the hybrid group
+  name the library accepts. `require_hybrid=True` now offers only hybrid groups; it used to offer classical groups too.
+- `check_hybrid_support()` lists the hybrid groups built into OpenSSL 3.5 and later.
+- Benchmarks: a failing worker now fails the concurrency run instead of counting as a completed handshake (#19); the
+  trim removes at most 1% from each tail, so small sample sets are no longer cut by 40% (#18); the stub rows used when
+  liboqs is absent time the stub alone, without X25519 or the combiner (#17).
+- `tests/bench/paper_numbers.py`: the encapsulation remainder now subtracts the ephemeral X25519 key generation, and the
+  hybrid exchange is compared with an X25519 exchange of the same shape (two key generations, two exchanges). Earlier
+  derived files overstate the wrapper's share and the ratio to X25519.
+- Certificate tests that signed with stub keys through the real backend now use the stub backend; they fail with newer
+  liboqs-python, which checks key lengths.
+- A test of `qs-migrate upgrade-key --force` failed about once in a hundred runs because a random key can contain the
+  three letters it searched for; it now searches for the full marker text.
+- Documentation: removed the per-page contents blocks that duplicated the sidebar and showed a theme error on Read the
+  Docs; the Sphinx changelog lists 1.0.0 first; the project URLs in the package metadata point at quantum-safe-py.
+
+### Documentation
+
+- TLS guide rewritten for RFC 10024 and OpenSSL 3.5; benchmark guide updated with like-for-like overhead and
+  concurrency figures measured on the 1.0.0 code; `SECURITY.md` lists 1.0.x as the supported release.
+
+### Added
+
+- README: a Performance section with the liboqs 0.16.0 figures and links to the benchmarks guide and to the data
+  attached to the 1.0.0 release.
+- `context7.json`: a plain one-line description for the Context7 listing.
 
 ## [1.0.0] - 2026-10-20
 

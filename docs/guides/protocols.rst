@@ -164,32 +164,43 @@ all-zero example key derives the RFC's public key (checked in the test suite).
 TLS hybrid key exchange
 -----------------------
 
-:func:`~quantum_safe.protocols.tls.configure_hybrid_context` patches
-an :class:`ssl.SSLContext` to prefer hybrid key exchange groups when
-the OQS-patched OpenSSL is available.  It degrades gracefully to
-standard X25519 if the OQS provider is not present.
+OpenSSL 3.5 and later implements the hybrid groups of RFC 10024 and offers
+``X25519MLKEM768`` by default, so on such a system a plain
+:func:`ssl.create_default_context` already prefers hybrid key exchange.
+
+:func:`~quantum_safe.protocols.tls.configure_hybrid_context` selects hybrid
+groups on a context that has a ``set_groups`` method, which the standard
+library provides from Python 3.15. On a context without it the groups are left
+unchanged and a warning says that nothing was selected. With
+``require_hybrid=True`` only hybrid groups are offered, and the function raises
+:class:`ssl.SSLError` if it cannot arrange that.
 
 .. code-block:: python
 
+   import socket
    import ssl
-   from quantum_safe.protocols.tls import configure_hybrid_context, HybridTLSConfig
+   from quantum_safe.protocols.tls import HybridTLSConfig, configure_hybrid_context
 
    ctx = ssl.create_default_context()
    configure_hybrid_context(ctx, HybridTLSConfig(
        kem_algorithm="X25519+ML-KEM-768",
-       fallback_classical=True,      # include X25519 as fallback group
+       fallback_classical=True,      # also offer X25519 and P-256
    ))
 
-   # Use ctx with any ssl / aiohttp / httpx / requests call
-   with ssl.wrap_socket(sock, ssl_context=ctx) as tls_sock:
-       ...
+   with socket.create_connection(("example.com", 443)) as sock:
+       with ctx.wrap_socket(sock, server_hostname="example.com") as tls_sock:
+           ...
 
-.. note::
+:func:`~quantum_safe.protocols.tls.check_hybrid_support` reports which hybrid
+groups the linked OpenSSL provides. With OpenSSL older than 3.5 a provider such
+as `oqs-provider <https://github.com/open-quantum-safe/oqs-provider>`_ is
+needed.
 
-   Full hybrid TLS requires an OQS-patched OpenSSL.  See the
-   `Open Quantum Safe project <https://openquantumsafe.org/>`_ for
-   pre-built binaries.  Without it, the library falls back to standard
-   X25519.
+.. warning::
+
+   Releases up to 1.0.0 limited a standard-library context to the P-256 curve,
+   which removed X25519 and the hybrid group offered by default. If you call
+   this function, upgrade to 1.0.1.
 
 Hybrid X.509 certificates
 --------------------------

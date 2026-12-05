@@ -102,6 +102,7 @@ def per_run(runs, name: str, key: str = "median_us") -> list[float]:
 def decomposition(kem) -> dict[str, Any]:
     out: dict[str, Any] = {k: row_stats(kem, name) for k, name in K.items()}
     # combiner overhead, computed per run then summarised (not from rounded medians)
+    out_per_run: dict[str, list[float]] = {}
     for op, h, x, m in (
         ("keygen", "h_kg", "x_kg", "m_kg"),
         ("encapsulate", "h_en", "x_dh", "m_en"),
@@ -110,43 +111,23 @@ def decomposition(kem) -> dict[str, Any]:
         vals = [
             a - b - c for a, b, c in zip(per_run(kem, K[h]), per_run(kem, K[x]), per_run(kem, K[m]))
         ]
+        if op == "encapsulate":  # hybrid encapsulation also generates an ephemeral X25519 key
+            vals = [v - k for v, k in zip(vals, per_run(kem, K["x_kg"]))]
         out[f"overhead_{op}"] = summarise(vals)
+        out_per_run[op] = vals
     hs = [
         sum(v)
         for v in zip(per_run(kem, K["h_kg"]), per_run(kem, K["h_en"]), per_run(kem, K["h_de"]))
     ]
-    cl = [a + b for a, b in zip(per_run(kem, K["x_kg"]), per_run(kem, K["x_dh"]))]
+    # the same exchange from X25519 alone: two key generations and two Diffie-Hellman computations
+    cl = [2 * a + 2 * b for a, b in zip(per_run(kem, K["x_kg"]), per_run(kem, K["x_dh"]))]
     out["handshake_hybrid"] = summarise(hs)
     out["handshake_classical"] = summarise(cl)
     out["handshake_overhead"] = summarise([h - c for h, c in zip(hs, cl)])
     out["handshake_ratio"] = summarise([h / c for h, c in zip(hs, cl)])
     out["welch_run_level"] = welch(cl, hs)
-    out["overhead_share_of_handshake"] = summarise(
-        [
-            (o_k + o_e + o_d) / h
-            for o_k, o_e, o_d, h in zip(
-                [
-                    a - b - c
-                    for a, b, c in zip(
-                        per_run(kem, K["h_kg"]), per_run(kem, K["x_kg"]), per_run(kem, K["m_kg"])
-                    )
-                ],
-                [
-                    a - b - c
-                    for a, b, c in zip(
-                        per_run(kem, K["h_en"]), per_run(kem, K["x_dh"]), per_run(kem, K["m_en"])
-                    )
-                ],
-                [
-                    a - b - c
-                    for a, b, c in zip(
-                        per_run(kem, K["h_de"]), per_run(kem, K["x_dh"]), per_run(kem, K["m_de"])
-                    )
-                ],
-                hs,
-            )
-        ]
-    )
+    shares = zip(out_per_run["keygen"], out_per_run["encapsulate"], out_per_run["decapsulate"], hs)
+    out["overhead_share_of_handshake"] = summarise([(k + e + d) / h for k, e, d, h in shares])
     # the independent benchmark of the same operation ("Real ML-KEM-768" rows), as a cross-check
     real = [
         sum(v)
