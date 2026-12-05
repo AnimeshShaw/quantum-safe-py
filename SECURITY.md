@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.3.x (latest) | Yes |
-| 0.1.x, 0.2.x, 0.3.0 | **No. Upgrade.** |
+| 1.0.x (latest) | Yes |
+| 0.x | **No. Upgrade.** |
 
 Only the latest release receives security fixes. **Every release up to and including
 0.3.0 has a signature-verification flaw** (a valid signature also verifies for a suffix of the

@@ -533,20 +533,20 @@ class TestCheckHybridSupport:
 class TestConfigureHybridContext:
     def test_returns_ssl_context(self):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        with pytest.warns(UserWarning, match="OQS provider not available"):
+        with pytest.warns(UserWarning, match="groups were left unchanged"):
             result = configure_hybrid_context(ctx)
         assert result is ctx  # returns the same object
 
     def test_minimum_version_set(self):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        with pytest.warns(UserWarning, match="OQS provider not available"):
+        with pytest.warns(UserWarning, match="groups were left unchanged"):
             configure_hybrid_context(ctx, HybridTLSConfig())
         assert ctx.minimum_version == ssl.TLSVersion.TLSv1_3
 
     def test_warns_when_oqs_unavailable(self):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        # Standard ssl doesn't have set_groups — should warn
-        with pytest.warns(UserWarning, match="OQS provider"):
+        # The standard library's context has no set_groups before 3.15 — should warn
+        with pytest.warns(UserWarning, match="groups were left unchanged"):
             configure_hybrid_context(ctx)
 
     def test_require_hybrid_raises_when_unavailable(self):
@@ -591,7 +591,7 @@ class TestHybridCertificateBuilder:
             pqc_keypair=hybrid_kp,
             validity_days=365,
         )
-        cert_pem, cosig_bundle = builder.build()
+        cert_pem, cosig_bundle = builder.build(signer=make_hybrid_sign())
 
         assert b"-----BEGIN CERTIFICATE-----" in cert_pem
         assert b"-----END CERTIFICATE-----" in cert_pem
@@ -610,7 +610,7 @@ class TestHybridCertificateBuilder:
             classical_private_key=classical_priv,
             pqc_keypair=hybrid_kp,
         )
-        cert_pem, _ = builder.build()
+        cert_pem, _ = builder.build(signer=make_hybrid_sign())
 
         cert = cx509.load_pem_x509_certificate(cert_pem, default_backend())
         cn = cert.subject.get_attributes_for_oid(cx509.NameOID.COMMON_NAME)[0].value
@@ -630,7 +630,7 @@ class TestHybridCertificateBuilder:
             classical_private_key=classical_priv,
             pqc_keypair=hybrid_kp,
         )
-        cert_pem, _ = builder.build()
+        cert_pem, _ = builder.build(signer=make_hybrid_sign())
 
         cert = cx509.load_pem_x509_certificate(cert_pem, default_backend())
         ext = cert.extensions.get_extension_for_oid(_PQC_PUBKEY_OID)
@@ -652,7 +652,7 @@ class TestHybridCertificateBuilder:
             dns_names=["api.example.com", "www.example.com"],
             ip_addresses=["10.0.0.1"],
         )
-        cert_pem, _ = builder.build()
+        cert_pem, _ = builder.build(signer=make_hybrid_sign())
 
         cert = cx509.load_pem_x509_certificate(cert_pem, default_backend())
         san_ext = cert.extensions.get_extension_for_class(cx509.SubjectAlternativeName)
@@ -675,7 +675,7 @@ class TestHybridCertificateBuilder:
             pqc_keypair=hybrid_kp,
             validity_days=90,
         )
-        cert_pem, _ = builder.build()
+        cert_pem, _ = builder.build(signer=make_hybrid_sign())
 
         cert = cx509.load_pem_x509_certificate(cert_pem, default_backend())
         delta = cert.not_valid_after_utc - cert.not_valid_before_utc

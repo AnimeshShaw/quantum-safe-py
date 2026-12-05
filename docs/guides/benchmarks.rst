@@ -288,24 +288,24 @@ each component's contribution:
      - HybridKEM full
      - Both combined: keygen + encapsulate + decapsulate
 
-Combiner overhead ≈ ③ − ① − ② (per operation). This cost is dominated by
-HKDF-SHA256 and key serialisation, not by the algorithms themselves.
+The remainder of each hybrid operation is its time minus the primitive operations it performs:
 
-ENV-2 combiner overhead (Docker/WSL2, 2026-03-28):
+- key generation: ③ − X25519 keygen − ML-KEM keygen
+- encapsulation: ③ − X25519 keygen − X25519 exchange − ML-KEM encapsulate (an ephemeral key is generated here)
+- decapsulation: ③ − X25519 exchange − ML-KEM decapsulate
 
-- **keygen combiner**: ~94.0 µs (Python wiring + HKDF + key serialisation)
-- **encapsulate combiner**: ~57.0 µs
-- **decapsulate combiner**: ~51.0 µs
+Measured on the 1.0.0 code (Docker/Linux, liboqs 0.16.0, 2026-10-19; medians over 15 runs):
 
-ENV-1 combiner overhead (Windows native, 2026-03-28) — for reference:
+- **key generation**: 8.3 µs
+- **encapsulation**: 12.6 µs
+- **decapsulation**: 30.3 µs
 
-- **keygen combiner**: ~110.6 µs
-- **encapsulate combiner**: ~74.1 µs
-- **decapsulate combiner**: ~90.6 µs
+The remainder covers key loading and serialisation, HKDF, object handling and a new liboqs object
+per call. Loading a raw X25519 private key costs about as much as generating one, so part of the
+decapsulation remainder is elliptic-curve work.
 
-Combiner cost is dominated by HKDF-SHA256 and Python key serialisation (PEM/CBOR
-encoding), not by the cryptographic algorithms.  The ENV-2 vs ENV-1 difference
-reflects the Linux kernel's faster context-switch overhead for short Python calls.
+A complete exchange (keygen, encapsulate, decapsulate) takes 177 µs. The same exchange from X25519
+alone (two key generations and two exchanges) takes 92 µs, a ratio of 2.0.
 
 ----
 
@@ -313,40 +313,28 @@ Concurrent throughput curve
 ----------------------------
 
 The ``--with-pqc`` KEM run measures throughput at four concurrency tiers using
-``concurrent.futures.ThreadPoolExecutor``. Each task = one complete hybrid KEM
-handshake (keygen + encapsulate + decapsulate) with real ML-KEM-768.
+``concurrent.futures.ThreadPoolExecutor``. Each task is one encapsulation and one decapsulation
+with real ML-KEM-768. A failing task fails the run.
 
-ENV-2 results (Docker/WSL2, 2026-03-28):
+1.0.0 code (Docker/Linux, liboqs 0.16.0, 2026-10-19):
 
 .. list-table::
    :header-rows: 1
-   :widths: 20 25 25 30
+   :widths: 40 60
 
    * - Concurrent users
-     - Wall-clock median
-     - Throughput
-     - Note
+     - Pairs per second
    * - 100
-     - 50.2 ms
-     - ~1,992 ops/s
-     - Baseline
+     - 2,958
    * - 500
-     - 232.4 ms
-     - ~2,151 ops/s
-     - Peak throughput
+     - 2,957
    * - 1,000
-     - 478.7 ms
-     - ~2,089 ops/s
-     - Stable
+     - 2,916
    * - 5,000
-     - 2,487.8 ms
-     - ~2,009 ops/s
-     - −6.6% vs peak; −0.8% vs 100-user baseline
+     - 2,581
 
-Throughput is near-constant at ~2,000–2,150 ops/s from 100 to 5,000 users.
-This validates GIL-release during liboqs C calls — true thread parallelism
-despite Python's GIL. The −6.6% drop from peak to 5,000 users is within
-normal Python thread-pool scheduling variance.
+One thread running the pairs back to back would reach about 7,400 per second, so adding threads
+does not add throughput for this operation.
 
 ----
 

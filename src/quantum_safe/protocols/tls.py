@@ -4,36 +4,22 @@ quantum_safe.protocols.tls
 
 TLS hybrid key exchange configuration helpers.
 
-This module provides the glue between our HybridKEM and the system's TLS
-stack. The goal is to make "configure TLS for hybrid PQC" a one-liner.
-
-State of the ecosystem (2025)
-------------------------------
-TLS 1.3 hybrid key exchange is defined in:
-  - draft-ietf-tls-hybrid-design: specifies how to combine classical and PQC
-    key exchange in a single TLS group
-  - IANA TLS group registry: X25519MLKEM768 (code point 0x11EB) is the
-    standardized name for the X25519+ML-KEM-768 hybrid group
-
-Support status:
-  - OpenSSL 3.x + OQS provider: full hybrid TLS support
-  - BoringSSL (Chromium/Go): X25519Kyber768 (draft name) natively supported
-  - Python ssl module: inherits OpenSSL's capabilities
-  - nginx, curl, Go: support via OQS fork or native BoringSSL
+TLS 1.3 hybrid key agreement is specified in RFC 10024, which defines the
+groups X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024. OpenSSL 3.5
+and later implements them and offers X25519MLKEM768 by default. Older OpenSSL
+releases need a provider such as oqs-provider.
 
 What this module does
 ---------------------
 1. HybridTLSConfig: a validated config dataclass for TLS hybrid settings.
-2. configure_hybrid_context(): patches a Python ssl.SSLContext to request
-   hybrid key exchange when OQS-OpenSSL is available.
-3. check_hybrid_support(): runtime detection of TLS hybrid capability.
+2. configure_hybrid_context(): selects hybrid groups on a context that has a
+   ``set_groups`` method. The standard library's ``ssl.SSLContext`` has none
+   before Python 3.15; on such a context the groups are **left unchanged**, so
+   that whatever OpenSSL offers by default (including X25519MLKEM768 on 3.5+)
+   stays in place, and a warning says that nothing was selected.
+3. check_hybrid_support(): what the linked OpenSSL provides.
 
-When OQS-OpenSSL is not available, the functions degrade gracefully:
-they configure the best available key exchange (X25519) and log a warning.
-This is intentional — we'd rather have working TLS with classical security
-than a broken connection because OQS isn't installed.
-
-For server-side configuration examples, see docs/tls.md.
+The helper never narrows key exchange to a classical curve.
 """
 
 from __future__ import annotations
@@ -61,6 +47,10 @@ _OQS_GROUP_NAMES = {
     "X25519+ML-KEM-768": "x25519_mlkem768",
     "X25519+ML-KEM-512": "x25519_mlkem512",
 }
+
+# OpenSSL release that implements the RFC 10024 groups itself
+_NATIVE_HYBRID_OPENSSL = (3, 5)
+_RFC10024_GROUPS = ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
 
 # Priority order: hybrid first, classical fallback
 _DEFAULT_GROUP_PREFERENCE = [
@@ -132,53 +122,68 @@ class HybridTLSConfig:
 
 
 def check_hybrid_support() -> dict[str, Any]:
-    """Probe the runtime environment for TLS hybrid support.
+    """Report what the linked OpenSSL provides for TLS hybrid key exchange.
 
     Returns a dict with:
         openssl_version:  OpenSSL version string
-        oqs_provider:     True if OQS provider is loadable
-        hybrid_groups:    List of detected hybrid group names
+        oqs_provider:     always False; this function does not load providers
+        hybrid_groups:    the RFC 10024 groups built into OpenSSL 3.5 and later, else empty
         recommendation:   Human-readable recommendation
 
-    This is safe to call at import time and in health checks.
-
-    The probe does not load the OQS provider: ``oqs_provider`` stays ``False`` and
-    ``hybrid_groups`` stays empty. With OpenSSL older than 3 the recommendation asks for an
-    upgrade; otherwise it points to oqs-provider.
+    The answer comes from the OpenSSL version. A build or a system configuration can
+    still disable a group, and only a handshake shows what was negotiated.
     """
-    info: dict[str, Any] = {
+    built_in = ssl.OPENSSL_VERSION_INFO[:2] >= _NATIVE_HYBRID_OPENSSL
+    if built_in:
+        recommendation = (
+            f"{ssl.OPENSSL_VERSION} implements the hybrid groups of RFC 10024 and offers "
+            "X25519MLKEM768 by default. Leave the group list at its default unless you have "
+            "to restrict it."
+        )
+    else:
+        recommendation = (
+            f"{ssl.OPENSSL_VERSION} has no built-in hybrid group. Use OpenSSL 3.5 or later, "
+            "or install oqs-provider: https://github.com/open-quantum-safe/oqs-provider"
+        )
+    return {
         "openssl_version": ssl.OPENSSL_VERSION,
         "oqs_provider": False,
-        "hybrid_groups": [],
-        "recommendation": "",
+        "hybrid_groups": list(_RFC10024_GROUPS) if built_in else [],
+        "recommendation": recommendation,
     }
 
-    # Check OpenSSL version — need 3.x for OQS provider
-    ver = ssl.OPENSSL_VERSION_INFO
-    if ver[0] < 3:
-        info["recommendation"] = (
-            f"OpenSSL {ssl.OPENSSL_VERSION} is too old for OQS provider support. "
-            f"Upgrade to OpenSSL 3.x."
-        )
-        return info
 
-    # Try to detect OQS provider
-    try:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        # If set_groups is available and accepts hybrid names, OQS is present
-        ctx.set_ciphers("DEFAULT")
-        # Try setting a hybrid group — if it doesn't raise, it's supported
-        # The actual call that would fail on non-OQS builds:
-        # ctx.set_groups(["x25519_mlkem768"])  # not available in stdlib ssl
-        # We can only detect this heuristically in pure Python
-        info["recommendation"] = (
-            "OpenSSL 3.x detected. Install oqs-provider for hybrid TLS. "
-            "See: https://github.com/open-quantum-safe/oqs-provider"
-        )
-    except Exception:  # noqa: BLE001, S110
-        pass
+def _select_groups(ctx: Any, config: HybridTLSConfig) -> bool:  # noqa: ANN401
+    """Set hybrid groups through ``ctx.set_groups`` if the context has it. True on success.
 
-    return info
+    A group list with one unknown name is rejected as a whole, so each spelling of the hybrid
+    group is tried on its own. With ``require_hybrid`` no classical group is listed.
+    """
+    setter = getattr(ctx, "set_groups", None)
+    if setter is None:
+        return False
+    use_classical = config.fallback_classical and not config.require_hybrid
+    classical = ["X25519", "P-256"] if use_classical else []
+    spellings = [
+        name
+        for name in (
+            _HYBRID_GROUPS.get(config.kem_algorithm),
+            _OQS_GROUP_NAMES.get(config.kem_algorithm),
+        )
+        if name and name != config.kem_algorithm
+    ]
+    for hybrid in spellings:
+        groups = [hybrid, *classical]
+        # CPython takes a colon-separated string; some other bindings take a list.
+        for value in (":".join(groups), groups):
+            try:
+                setter(value)
+            except TypeError:
+                continue
+            except (ssl.SSLError, ValueError):
+                break
+            return True
+    return False
 
 
 def configure_hybrid_context(
@@ -193,28 +198,27 @@ def configure_hybrid_context(
         ctx:    An ssl.SSLContext to configure. You create this with
                 ssl.create_default_context() or ssl.SSLContext().
         config: HybridTLSConfig. If None, uses default (X25519+ML-KEM-768
-                with X25519 fallback).
+                with classical fallback).
 
     Returns:
         The modified ssl.SSLContext.
 
     Raises:
-        ssl.SSLError: if ``config.require_hybrid`` is True and the groups could not be set
-                      (the context has no ``set_groups``, or OpenSSL rejected the groups).
+        ssl.SSLError: if ``config.require_hybrid`` is True and no hybrid group could be
+                      selected on this context.
 
-    The minimum TLS version of the context is set to ``config.min_tls_version``. When the groups
-    cannot be set and ``require_hybrid`` is False, the context keeps classical key exchange
-    (the ECDH curve is set to ``prime256v1`` where supported) and a warning is issued. A
-    warning is also issued when ``set_groups`` raises ``ssl.SSLError``.
+    The minimum TLS version of the context is set to ``config.min_tls_version``. If the
+    context has a ``set_groups`` method that accepts a hybrid group, that group is selected,
+    followed by X25519 and P-256 unless ``require_hybrid`` is True or ``fallback_classical``
+    is False. Otherwise the groups are left exactly as they were and a warning is issued.
 
     Example::
 
         import ssl
         from quantum_safe.protocols.tls import configure_hybrid_context
 
-        ctx = ssl.create_default_context()
-        configure_hybrid_context(ctx)
-        # ctx now prefers X25519MLKEM768 with X25519 fallback
+        ctx = configure_hybrid_context(ssl.create_default_context())
+        # With OpenSSL 3.5+ the context offers X25519MLKEM768 first.
     """
     if config is None:
         config = HybridTLSConfig()
@@ -222,47 +226,26 @@ def configure_hybrid_context(
     # Enforce minimum TLS version — never go below 1.3
     ctx.minimum_version = config.min_tls_version
 
-    # Attempt to set hybrid groups.
-    # set_groups() is not available in Python's stdlib ssl module but IS
-    # available when using PyOpenSSL or a patched ssl module with OQS.
-    # We try it and gracefully fall back if unavailable.
-    groups = config.group_preference
-    set_groups_succeeded = False
+    if _select_groups(ctx, config):
+        return ctx
 
-    if hasattr(ctx, "set_groups"):
-        # PyOpenSSL or OQS-patched ssl
-        try:
-            ctx.set_groups(groups)
-            set_groups_succeeded = True
-        except ssl.SSLError as exc:
-            warnings.warn(
-                f"Failed to set hybrid TLS groups {groups}: {exc}. "
-                f"Falling back to default OpenSSL group selection. "
-                f"Install oqs-provider for hybrid support.",
-                stacklevel=2,
-            )
-
-    if not set_groups_succeeded:
-        # Standard Python ssl — can only set classical curves
-        # This is the fallback: still secure, just not PQC
-        try:
-            ctx.set_ecdh_curve("prime256v1")  # P-256 fallback
-        except (AttributeError, ssl.SSLError):
-            pass  # Not all contexts support this
-
-        if config.require_hybrid:
-            raise ssl.SSLError(
-                "Hybrid TLS is required but OQS provider is not available. "
-                "Install oqs-provider or set require_hybrid=False."
-            )
-
-        warnings.warn(
-            "OQS provider not available. TLS will use classical X25519/P-256 "
-            "key exchange. For hybrid PQC support, install oqs-provider: "
-            "https://github.com/open-quantum-safe/oqs-provider",
-            stacklevel=2,
+    if config.require_hybrid:
+        raise ssl.SSLError(
+            "Hybrid TLS is required but no hybrid group could be selected on this context. "
+            "Python's ssl module cannot select groups before 3.15; set require_hybrid=False "
+            "or configure the groups in OpenSSL."
         )
 
+    default = (
+        "OpenSSL 3.5 and later offers X25519MLKEM768 by default"
+        if ssl.OPENSSL_VERSION_INFO[:2] >= _NATIVE_HYBRID_OPENSSL
+        else f"{ssl.OPENSSL_VERSION} offers no hybrid group by default"
+    )
+    warnings.warn(
+        f"No hybrid group could be selected on this context, so its groups were left "
+        f"unchanged; {default}.",
+        stacklevel=2,
+    )
     return ctx
 
 

@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         && rm -rf /var/lib/apt/lists/*
 
 # Build liboqs as a shared library and install to /usr/local
-# -DOQS_DIST_BUILD=ON  → portable binary (no CPU-feature detection at runtime)
+# -DOQS_DIST_BUILD=ON  → portable binary; CPU features are detected at run time
 # -DBUILD_SHARED_LIBS=ON → produces liboqs.so.<version> + symlinks
 ARG LIBOQS_TAG=0.16.0
 RUN git clone --depth 1 --branch ${LIBOQS_TAG} \

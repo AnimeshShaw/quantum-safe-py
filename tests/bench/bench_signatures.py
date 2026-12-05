@@ -60,6 +60,7 @@ from dataclasses import dataclass
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 sys.path.insert(0, os.path.dirname(__file__))
 import _oqs_path  # noqa: F401 — registers oqs.dll dir on Windows
+from bench_stats import trim_tails
 
 # ---------------------------------------------------------------------------
 # Shared BenchResult (mirrors bench_kem.py to keep harnesses consistent)
@@ -183,9 +184,8 @@ def _bench(
     finally:
         gc.enable()
 
-    samples.sort()
-    clip = max(1, int(len(samples) * 0.01))
-    samples = samples[clip : len(samples) - clip]
+    # Remove at most 1% from each tail (not 5% -- see module docstring)
+    samples = trim_tails(samples)
     return BenchResult(name=name, iterations=iterations, warmup=warmup, samples_us=samples)
 
 

@@ -31,7 +31,9 @@ def test_default_iterations_is_used_when_a_benchmark_names_none(module) -> None:
 def test_an_explicit_count_still_wins(module) -> None:
     module.set_default_iterations(300)
     result = module._bench("x", lambda: None, iterations=50, warmup=5)
-    assert result.iterations == 50 and len(result.samples_us) == 48
+    assert (
+        result.iterations == 50 and len(result.samples_us) == 50
+    )  # under 100 samples: nothing trimmed
 
 
 @pytest.mark.parametrize("module", [bench_kem, bench_signatures])

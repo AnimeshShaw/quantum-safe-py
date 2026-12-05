@@ -63,6 +63,17 @@ from dataclasses import dataclass
 # ---------------------------------------------------------------------------
 
 
+def trim_tails(samples: list[float], fraction: float = 0.01) -> list[float]:
+    """Sort ``samples`` and drop ``int(len(samples) * fraction)`` from each end.
+
+    A set too small for one whole sample to be that fraction is returned complete: dropping
+    one anyway would trim far more than is reported (five samples would lose 40%).
+    """
+    ordered = sorted(samples)
+    clip = int(len(ordered) * fraction)
+    return ordered[clip : len(ordered) - clip]
+
+
 def bootstrap_ci(
     samples: Sequence[float],
     confidence: float = 0.95,

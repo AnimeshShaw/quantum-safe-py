@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.abspath("../src"))
 project = "quantum-safe"
 author = "Animesh"
 copyright = "2024–2026, Animesh"
-release = "1.0.0"
+release = "1.0.1"
 version = "1.0"
 
 # ---------------------------------------------------------------------------
